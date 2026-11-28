@@ -18,6 +18,7 @@ internal sealed class EnergiaFalsa : IEnergiaSistema
     public List<string> Escrituras { get; } = [];
 
     public Guid? PlanActivo() => Plan;
+    public bool ExistePlan(Guid plan) => plan == Plan;
 
     public uint? Leer(Guid plan, AjusteEnergia ajuste, bool enchufado)
     {
@@ -449,10 +450,108 @@ public sealed class EnergiaTapaTests : IDisposable
     }
 
     [Fact]
-    public void DuenoVivo_distingue_el_proceso_propio_de_uno_que_no_existe()
+    public void DuenoVivo_exige_que_coincida_la_hora_de_inicio_y_distingue_un_PID_reutilizado()
     {
-        Assert.True(EnergiaTapa.DuenoVivo(Environment.ProcessId));
-        Assert.False(EnergiaTapa.DuenoVivo(int.MaxValue - 7));
+        using var yo = System.Diagnostics.Process.GetCurrentProcess();
+        var inicio = yo.StartTime.ToUniversalTime().Ticks;
+
+        Assert.True(EnergiaTapa.DuenoVivo(Environment.ProcessId, inicio));
+        Assert.False(EnergiaTapa.DuenoVivo(Environment.ProcessId, inicio - TimeSpan.FromHours(3).Ticks)); // otro programa con el mismo PID
+        Assert.True(EnergiaTapa.DuenoVivo(Environment.ProcessId, null)); // marca sin hora: por el nombre
+        Assert.False(EnergiaTapa.DuenoVivo(int.MaxValue - 7, inicio));
+    }
+
+    [Fact]
+    public void Un_plan_borrado_descarta_la_marca_sin_bloquear()
+    {
+        var primera = Nueva(pid: 100);
+        primera.Empezar();
+        _win.Plan = Guid.NewGuid(); // el plan de la marca ya no existe
+
+        primera.Terminar();
+
+        Assert.False(File.Exists(Marca));
+    }
+
+    [Fact]
+    public void Una_devolucion_que_siempre_falla_se_abandona_al_tercer_intento()
+    {
+        var primera = Nueva(pid: 100);
+        primera.Empezar();
+        _win.RechazaEscribir = true;
+
+        primera.Terminar(); // intento 1
+        Assert.Equal(1, EnergiaTapa.Marca.Leer(File.ReadAllLines(Marca))!.Intentos);
+        using (var b = Nueva(pid: 200)) b.Recuperar(); // intento 2
+        Assert.Equal(2, EnergiaTapa.Marca.Leer(File.ReadAllLines(Marca))!.Intentos);
+        using (var c = Nueva(pid: 300)) c.Recuperar(); // intento 3: se descarta
+
+        Assert.False(File.Exists(Marca));
+    }
+
+    [Fact]
+    public void Una_marca_vieja_que_no_se_puede_devolver_no_impide_aplicar_y_conserva_lo_pendiente()
+    {
+        var muerta = Nueva(pid: 100);
+        muerta.Empezar(); // muere: la tapa quedó en 0 y la marca guarda el 1
+        _win.RechazaEscribir = true;
+
+        using var nueva = Nueva(pid: 200);
+        nueva.Empezar(); // intenta devolver la vieja (falla) y aplica igual
+
+        Assert.True(nueva.Aplicada);
+        var marca = EnergiaTapa.Marca.Leer(File.ReadAllLines(Marca))!;
+        Assert.Equal(200, marca.Pid);
+        Assert.Equal(1u, marca.TapaAc); // lo pendiente de la marca vieja no se pierde
+        Assert.Equal(1, marca.Intentos);
+
+        _win.RechazaEscribir = false;
+        nueva.Terminar();
+
+        Assert.Equal(1u, _win.Ac);
+        Assert.Equal(1u, _win.Dc);
+        Assert.False(File.Exists(Marca));
+    }
+
+    [Fact]
+    public void La_copia_que_no_es_duena_toma_el_cambio_si_el_dueno_deja_de_estar_vivo_y_ella_sigue_transmitiendo()
+    {
+        var duenaViva = true;
+        var duena = Nueva(pid: 100);
+        duena.Empezar();
+        using var otra = new EnergiaTapa(_win, Marca, 200, pid => pid == 100 && duenaViva);
+        otra.Empezar();
+        Assert.Equal(ResultadoTapa.DeOtraCopia, otra.Resultado);
+        Assert.Null(otra.Revisar()); // la dueña sigue viva: no hace nada
+        Assert.Equal(100, EnergiaTapa.Marca.Leer(File.ReadAllLines(Marca))!.Pid);
+
+        duenaViva = false; // la dueña murió sin devolver
+        otra.Revisar();
+
+        Assert.Equal(200, EnergiaTapa.Marca.Leer(File.ReadAllLines(Marca))!.Pid);
+        Assert.Equal(0u, _win.Ac); // sigue sin suspender
+        otra.Terminar();
+        Assert.Equal(1u, _win.Ac);  // y al terminar devuelve lo de la dueña
+        Assert.Equal(1800u, _win.EspAc);
+        Assert.False(File.Exists(Marca));
+    }
+
+    [Fact]
+    public void El_resultado_dice_si_el_cambio_quedo_hecho()
+    {
+        using (var t = Nueva()) { t.Empezar(); Assert.Equal(ResultadoTapa.Cambiada, t.Resultado); }
+
+        _win.Ac = _win.Dc = _win.EspAc = _win.EspDc = 0;
+        using (var t = Nueva()) { t.Empezar(); Assert.Equal(ResultadoTapa.YaEstaba, t.Resultado); }
+
+        _win.Ac = _win.Dc = 1;
+        _win.EspAc = _win.EspDc = 1800;
+        _win.RechazaEscribir = true;
+        using (var t = Nueva()) { t.Empezar(); Assert.Equal(ResultadoTapa.NoSePudo, t.Resultado); }
+
+        _win.RechazaEscribir = false;
+        _win.NoSeLee = true;
+        using (var t = Nueva()) { t.Empezar(); Assert.Equal(ResultadoTapa.NoSePudo, t.Resultado); }
     }
 
     [Fact]
@@ -465,6 +564,8 @@ public sealed class EnergiaTapaTests : IDisposable
         Assert.Equal(marca, leida);
         Assert.Null(EnergiaTapa.Marca.Leer(["1", "no-es-un-guid", "ac=1", "dc=1"]));
         Assert.NotNull(EnergiaTapa.Marca.Leer(["1", Guid.NewGuid().ToString(), "ac=1", "dc=-"])); // sin las líneas de la espera (marca antigua)
+        var conInicio = new EnergiaTapa.Marca(7, Guid.NewGuid(), 1, 1, 1800, 300, 638_000_000_000_000_000, 2);
+        Assert.Equal(conInicio, EnergiaTapa.Marca.Leer(conInicio.Texto().Split('\n')));
         Assert.Null(EnergiaTapa.Marca.Leer(["1", Guid.NewGuid().ToString(), "ac=x", "dc=1"]));
     }
 }

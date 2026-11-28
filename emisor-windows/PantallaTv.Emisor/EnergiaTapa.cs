@@ -15,6 +15,21 @@ internal enum AjusteEnergia
     EsperaInactivo,
 }
 
+/// <summary>Cómo quedó el cambio de la primera transmisión (para decírselo a quien lo pregunta, como la consola).</summary>
+internal enum ResultadoTapa
+{
+    /// <summary>Todavía no se intentó.</summary>
+    Ninguno,
+    /// <summary>Se cambió la configuración y quedó anotada para devolverla.</summary>
+    Cambiada,
+    /// <summary>La configuración ya estaba como se necesita: no hubo nada que cambiar.</summary>
+    YaEstaba,
+    /// <summary>Otra copia viva del programa hizo el cambio: ella manda.</summary>
+    DeOtraCopia,
+    /// <summary>No se pudo leer o escribir: cerrar la tapa puede cortar la transmisión.</summary>
+    NoSePudo,
+}
+
 /// <summary>
 /// Lo que <see cref="EnergiaTapa"/> necesita de Windows. Una interfaz chica para probar la lógica con un falso: la real es
 /// <see cref="EnergiaDeWindows"/>.
@@ -23,6 +38,9 @@ internal interface IEnergiaSistema
 {
     /// <summary>El plan de energía activo; null si Windows no lo dice.</summary>
     Guid? PlanActivo();
+
+    /// <summary>¿Existe ese plan todavía? (Se puede haber borrado desde que se anotó en la marca.) Ante la duda, true.</summary>
+    bool ExistePlan(Guid plan);
 
     /// <summary>El valor de ese ajuste en el plan, enchufado o con batería; null si no se pudo leer.</summary>
     uint? Leer(Guid plan, AjusteEnergia ajuste, bool enchufado);
@@ -68,29 +86,56 @@ internal sealed class EnergiaTapa : IDisposable
     private readonly IEnergiaSistema _sistema;
     private readonly string _rutaMarca;
     private readonly int _pid;
-    private readonly Func<int, bool> _procesoVivo;
+    private readonly long _inicio;
+    private readonly Func<int, long?, bool> _procesoVivo;
     private readonly object _cerrojo = new();
+
+    /// <summary>Tras este número de devoluciones fallidas se descarta la marca: una marca que no se puede cumplir no bloquea para siempre.</summary>
+    internal const int MaxIntentos = 3;
 
     private int _activas;
     private bool _aplicada;
     private bool _frenada;
     private bool _avisadaBateria;
+    private bool _cedida; // otra copia viva es dueña del cambio; esta espera a que termine por si tiene que tomarlo
     private Marca? _marca;
+
+    /// <summary>Cómo quedó el último intento de cambiar la configuración.</summary>
+    public ResultadoTapa Resultado { get { lock (_cerrojo) return _resultado; } }
+    private ResultadoTapa _resultado;
 
     /// <param name="rutaMarca">Dónde se guarda la marca (<see cref="RutaMarcaPorDefecto"/>).</param>
     /// <param name="pid">El PID de este proceso: dueño de la marca.</param>
-    /// <param name="procesoVivo">Si ese PID es otra copia del programa que sigue corriendo (su marca no se toca).</param>
-    public EnergiaTapa(IEnergiaSistema sistema, string rutaMarca, int pid, Func<int, bool> procesoVivo)
+    /// <param name="inicio">La hora de inicio de este proceso (ticks UTC; va en la marca para distinguirlo de otro que reutilice el PID).</param>
+    /// <param name="procesoVivo">Si ese PID, con esa hora de inicio, es otra copia del programa que sigue corriendo (su marca no se toca).</param>
+    public EnergiaTapa(IEnergiaSistema sistema, string rutaMarca, int pid, long inicio, Func<int, long?, bool> procesoVivo)
     {
         _sistema = sistema;
         _rutaMarca = rutaMarca;
         _pid = pid;
+        _inicio = inicio;
         _procesoVivo = procesoVivo;
+    }
+
+    /// <summary>Para las pruebas: sin hora de inicio, el dueño se decide solo por el PID.</summary>
+    internal EnergiaTapa(IEnergiaSistema sistema, string rutaMarca, int pid, Func<int, bool> procesoVivo)
+        : this(sistema, rutaMarca, pid, 0, (p, _) => procesoVivo(p))
+    {
     }
 
     /// <summary>La de verdad: Windows, la marca en %AppData% y este proceso.</summary>
     public static EnergiaTapa Crear() =>
-        new(new EnergiaDeWindows(), RutaMarcaPorDefecto, Environment.ProcessId, DuenoVivo);
+        new(new EnergiaDeWindows(), RutaMarcaPorDefecto, Environment.ProcessId, InicioDeEsteProceso(), DuenoVivo);
+
+    private static long InicioDeEsteProceso()
+    {
+        try
+        {
+            using var yo = System.Diagnostics.Process.GetCurrentProcess();
+            return yo.StartTime.ToUniversalTime().Ticks;
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return 0; }
+    }
 
     internal static string RutaMarcaPorDefecto => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PantallaTv", "tapa-cerrada.marca");
@@ -131,7 +176,11 @@ internal sealed class EnergiaTapa : IDisposable
             _avisadaBateria = false;
             _activas++;
             _frenada = false;
-            if (_aplicada) return true;
+            if (_aplicada)
+            {
+                TomarSiLiberada();
+                return true;
+            }
             try { Aplicar(); }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
@@ -162,6 +211,7 @@ internal sealed class EnergiaTapa : IDisposable
         lock (_cerrojo)
         {
             if (_activas == 0 || _frenada) return null;
+            TomarSiLiberada();
             if (!EsBateriaBaja(_sistema.LeerBateria(), out var carga)) return null;
             _frenada = true;
             _avisadaBateria = true; // este aviso ya lo dice: una transmisión nueva no repite
@@ -180,7 +230,7 @@ internal sealed class EnergiaTapa : IDisposable
         lock (_cerrojo)
         {
             if (LeerMarca() is not { } marca) return;
-            if (marca.Pid == _pid ? _marca is not null : _procesoVivo(marca.Pid)) return;
+            if (marca.Pid == _pid ? _marca is not null : _procesoVivo(marca.Pid, marca.Inicio)) return;
             DevolverMarcaVieja(marca);
         }
     }
@@ -203,43 +253,64 @@ internal sealed class EnergiaTapa : IDisposable
         _sistema.MantenerDespierto(true);
         _aplicada = true; // desde aquí hay algo que soltar, aunque la tapa ya estuviera en «No hacer nada»
         _marca = null;
+        _cedida = false;
+        _resultado = ResultadoTapa.Ninguno;
+        Marca? pendiente = null;
         if (LeerMarca() is { } previa)
         {
-            if (previa.Pid != _pid && _procesoVivo(previa.Pid))
+            if (previa.Pid != _pid && _procesoVivo(previa.Pid, previa.Inicio))
             {
-                // Otra copia es la dueña del cambio: manda ella (y lo devuelve cuando termine). Esta solo pide el equipo despierto.
+                // Otra copia es la dueña del cambio: manda ella (y lo devuelve cuando termine). Esta solo pide el equipo despierto y, si
+                // la otra deja de estar viva mientras sigue transmitiendo, lo toma (TomarSiLiberada).
                 Registro.Anotar("tapa cerrada: otra copia del programa ya cambió la tapa; esta no la toca");
+                _cedida = true;
+                _resultado = ResultadoTapa.DeOtraCopia;
                 return;
             }
             // Una marca vieja (del proceso anterior o de una devolución que falló): se devuelve antes de leer, o el valor «previo» sería el nuestro.
-            if (!DevolverMarcaVieja(previa)) return;
+            // Si no se logra, igual se aplica sobre los valores actuales (sin saltarse la función), conservando lo que quedó pendiente.
+            if (!DevolverMarcaVieja(previa)) pendiente = LeerMarca();
         }
         if (_sistema.PlanActivo() is not { } plan)
         {
             Registro.Anotar("tapa cerrada: Windows no dice cuál es el plan de energía activo; la tapa se deja como está");
+            _resultado = ResultadoTapa.NoSePudo;
             return;
         }
+        if (pendiente is not null && pendiente.Plan != plan) pendiente = null; // de otro plan: se queda en su marca, no se mezcla
         var previos = new uint?[Lados.Length];
         var leidos = 0;
         for (var i = 0; i < Lados.Length; i++)
         {
             var v = _sistema.Leer(plan, Lados[i].Ajuste, Lados[i].Enchufado);
             if (v is not null) leidos++;
-            // Lo que ya está en «No hacer nada» / «nunca» no es nuestro: no se anota para devolverlo.
-            previos[i] = v is { } x && x != NoHacerNada ? x : null;
+            // Lo que ya está en «No hacer nada» / «nunca» no es nuestro: no se anota para devolverlo (salvo lo que ya estaba pendiente de devolver).
+            previos[i] = v is { } x && x != NoHacerNada ? x : pendiente?.Previo(Lados[i].Ajuste, Lados[i].Enchufado);
         }
-        var marca = new Marca(_pid, plan, previos[0], previos[1], previos[2], previos[3]);
+        var marca = new Marca(_pid, plan, previos[0], previos[1], previos[2], previos[3], _inicio, pendiente?.Intentos ?? 0);
         if (previos.All(p => p is null))
         {
-            if (leidos == 0) Registro.Anotar("tapa cerrada: no se pudo leer la configuración de energía de este plan; no se cambia");
+            if (leidos == 0)
+            {
+                Registro.Anotar("tapa cerrada: no se pudo leer la configuración de energía de este plan; no se cambia");
+                _resultado = ResultadoTapa.NoSePudo;
+            }
+            else _resultado = ResultadoTapa.YaEstaba;
             return;
         }
         // La marca va antes del cambio: si el proceso muere entre los dos pasos, el siguiente arranque ve qué devolver.
         EscribirMarca(marca);
         _marca = marca;
+        var fallos = 0;
         foreach (var (ajuste, enchufado) in Lados)
-            if (marca.Previo(ajuste, enchufado) is not null && !_sistema.Escribir(plan, ajuste, enchufado, NoHacerNada))
-                Registro.Anotar($"tapa cerrada: Windows no dejó cambiar {ajuste} ({(enchufado ? "enchufado" : "con batería")})");
+        {
+            if (marca.Previo(ajuste, enchufado) is null) continue;
+            if (_sistema.Leer(plan, ajuste, enchufado) == NoHacerNada) continue; // ya estaba (solo seguía pendiente de devolver)
+            if (_sistema.Escribir(plan, ajuste, enchufado, NoHacerNada)) continue;
+            fallos++;
+            Registro.Anotar($"tapa cerrada: Windows no dejó cambiar {ajuste} ({(enchufado ? "enchufado" : "con batería")})");
+        }
+        _resultado = fallos == 0 ? ResultadoTapa.Cambiada : ResultadoTapa.NoSePudo;
         Reaplicar(plan);
         Registro.Anotar("tapa cerrada: «No hacer nada» y sin suspensión por inactividad mientras se transmite (antes: " + marca.Resumen() + ")");
     }
@@ -249,6 +320,7 @@ internal sealed class EnergiaTapa : IDisposable
     {
         if (!_aplicada) return;
         _aplicada = false;
+        _cedida = false;
         try { _sistema.MantenerDespierto(false); }
         catch (Exception e) when (e is not OutOfMemoryException) { Registro.Error("tapa cerrada: no se pudo soltar la suspensión", e); }
         // Solo si esta instancia escribió la marca: si no, es de otra copia (o no hay) y no es nuestra para borrar.
@@ -266,42 +338,82 @@ internal sealed class EnergiaTapa : IDisposable
         return DevolverYBorrar(marca);
     }
 
+    /// <summary>
+    /// Devuelve lo de la marca y la borra si todo salió bien. Una marca que no se puede cumplir no bloquea para siempre: si el plan ya no
+    /// existe se descarta; si falla por otra causa se cuentan los intentos en la marca y al <see cref="MaxIntentos"/>.º se descarta,
+    /// anotando qué valores no se pudieron devolver. True si la marca quedó resuelta (borrada).
+    /// </summary>
     private bool DevolverYBorrar(Marca marca)
     {
+        if (!_sistema.ExistePlan(marca.Plan))
+        {
+            Registro.Anotar($"tapa cerrada: el plan de energía {marca.Plan} ya no existe; se descarta la marca ({marca.Resumen()})");
+            BorrarMarca();
+            return true;
+        }
         bool ok;
-        try { ok = Devolver(marca); }
+        var fallidos = "";
+        try { ok = Devolver(marca, out fallidos); }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
             Registro.Error("tapa cerrada: no se pudo devolver la configuración de energía", e);
             ok = false;
+            fallidos = "error inesperado";
         }
         if (ok)
         {
             BorrarMarca();
             Registro.Anotar("tapa cerrada: la configuración de energía vuelve a como estaba");
+            return true;
         }
-        else Registro.Anotar("tapa cerrada: no se pudo devolver todo; se conserva la marca para reintentar en el próximo arranque");
-        return ok;
+        var intentos = marca.Intentos + 1;
+        if (intentos >= MaxIntentos)
+        {
+            Registro.Anotar($"tapa cerrada: tras {intentos} intentos no se pudo devolver ({fallidos}); se descarta la marca");
+            BorrarMarca();
+            return true;
+        }
+        EscribirMarca(marca with { Intentos = intentos });
+        Registro.Anotar($"tapa cerrada: no se pudo devolver todo ({fallidos}); se conserva la marca (intento {intentos} de {MaxIntentos})");
+        return false;
     }
 
     /// <summary>
     /// Escribe de vuelta lo que había, solo en cada lado (enchufado o batería, tapa o suspensión) que seguía como lo dejamos: si la
     /// persona lo cambió a mano mientras transmitía, es suyo. False si algún lado no se pudo leer o escribir (hay que reintentar).
     /// </summary>
-    private bool Devolver(Marca marca)
+    private bool Devolver(Marca marca, out string fallidos)
     {
-        var ok = true;
+        var lista = new List<string>();
         var cambio = false;
         foreach (var (ajuste, enchufado) in Lados)
         {
             if (marca.Previo(ajuste, enchufado) is not { } valor) continue;
-            if (_sistema.Leer(marca.Plan, ajuste, enchufado) is not { } actual) { ok = false; continue; }
+            var que = $"{ajuste} {(enchufado ? "enchufado" : "con batería")} = {valor}";
+            if (_sistema.Leer(marca.Plan, ajuste, enchufado) is not { } actual) { lista.Add(que + " (no se pudo leer)"); continue; }
             if (actual != NoHacerNada) continue; // otra cosa: no se pisa
             if (_sistema.Escribir(marca.Plan, ajuste, enchufado, valor)) cambio = true;
-            else ok = false;
+            else lista.Add(que + " (no se pudo escribir)");
         }
         if (cambio) Reaplicar(marca.Plan);
-        return ok;
+        fallidos = string.Join("; ", lista);
+        return lista.Count == 0;
+    }
+
+    /// <summary>
+    /// Esta copia dejó que otra (viva) hiciera el cambio. Si esa ya no está viva y esta sigue transmitiendo, aplica y toma la marca
+    /// (si la otra terminó bien, ya devolvió todo y se aplica sobre los valores actuales).
+    /// </summary>
+    private void TomarSiLiberada()
+    {
+        if (!_cedida) return;
+        if (LeerMarca() is { } m && m.Pid != _pid && _procesoVivo(m.Pid, m.Inicio)) return;
+        Registro.Anotar("tapa cerrada: la otra copia ya no es dueña del cambio; esta lo toma porque sigue transmitiendo");
+        try { Aplicar(); }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            Registro.Error("tapa cerrada: no se pudo tomar el cambio de la otra copia", e);
+        }
     }
 
     /// <summary>Activa el plan para que el cambio tome efecto, pero solo si sigue siendo el activo (si no, activarlo lo cambiaría).</summary>
@@ -315,7 +427,7 @@ internal sealed class EnergiaTapa : IDisposable
     /// <summary>
     /// Lo que hay que devolver si el programa muere: el dueño, el plan y el valor previo de cada ajuste y lado (null = no se cambió).
     /// </summary>
-    internal sealed record Marca(int Pid, Guid Plan, uint? TapaAc, uint? TapaDc, uint? EsperaAc, uint? EsperaDc)
+    internal sealed record Marca(int Pid, Guid Plan, uint? TapaAc, uint? TapaDc, uint? EsperaAc, uint? EsperaDc, long? Inicio = null, int Intentos = 0)
     {
         public uint? Previo(AjusteEnergia ajuste, bool enchufado) => (ajuste, enchufado) switch
         {
@@ -331,7 +443,8 @@ internal sealed class EnergiaTapa : IDisposable
 
         public string Texto() =>
             string.Join('\n', Pid.ToString(CultureInfo.InvariantCulture), Plan.ToString("D"),
-                "ac=" + V(TapaAc), "dc=" + V(TapaDc), "espera-ac=" + V(EsperaAc), "espera-dc=" + V(EsperaDc));
+                "ac=" + V(TapaAc), "dc=" + V(TapaDc), "espera-ac=" + V(EsperaAc), "espera-dc=" + V(EsperaDc),
+                "inicio=" + (Inicio?.ToString(CultureInfo.InvariantCulture) ?? "-"), "intentos=" + Intentos.ToString(CultureInfo.InvariantCulture));
 
         /// <summary>Lee el texto de la marca; null si está dañada. Las líneas de la espera pueden faltar (marcas antiguas).</summary>
         public static Marca? Leer(string[] lineas)
@@ -350,9 +463,16 @@ internal sealed class EnergiaTapa : IDisposable
                 valor = n;
                 return true;
             }
+            static long? Entero(string[] lineas, int i, string prefijo)
+            {
+                if (i >= lineas.Length) return null;
+                var linea = lineas[i].Trim();
+                return linea.StartsWith(prefijo, StringComparison.Ordinal)
+                       && long.TryParse(linea[prefijo.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : null;
+            }
             return Valor(lineas, 2, "ac=", true, out var ac) && Valor(lineas, 3, "dc=", true, out var dc)
                    && Valor(lineas, 4, "espera-ac=", false, out var eac) && Valor(lineas, 5, "espera-dc=", false, out var edc)
-                ? new Marca(pid, plan, ac, dc, eac, edc)
+                ? new Marca(pid, plan, ac, dc, eac, edc, Entero(lineas, 6, "inicio="), (int)(Entero(lineas, 7, "intentos=") ?? 0))
                 : null;
         }
     }
@@ -389,25 +509,39 @@ internal sealed class EnergiaTapa : IDisposable
     }
 
     /// <summary>
-    /// ¿Ese PID es otra copia del programa que sigue corriendo? Un proceso al que no se puede mirar (acceso denegado: otra sesión o
-    /// cuenta) cuenta como vivo: es mejor no tocar su marca que pisarla.
+    /// ¿Ese PID es la misma copia del programa que escribió la marca y sigue corriendo? Existe el PID <b>y</b> su hora de inicio
+    /// coincide con la de la marca: tras un apagado brusco otro programa puede haber heredado el mismo número y no cuenta. Si no se
+    /// puede leer la hora (acceso denegado: otra sesión o cuenta) se decide por el nombre del proceso, que se lee sin abrirlo; una marca
+    /// sin hora (antigua) también se decide por el nombre.
     /// </summary>
-    internal static bool DuenoVivo(int pid)
+    internal static bool DuenoVivo(int pid, long? inicio)
     {
         try
         {
             using var otro = System.Diagnostics.Process.GetProcessById(pid);
-            using var yo = System.Diagnostics.Process.GetCurrentProcess();
-            return !otro.HasExited && string.Equals(otro.ProcessName, yo.ProcessName, StringComparison.OrdinalIgnoreCase);
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            return true; // acceso denegado: existe, no se puede mirar
+            try
+            {
+                if (otro.HasExited) return false;
+                if (inicio is { } esperado and not 0)
+                    return Math.Abs(otro.StartTime.ToUniversalTime().Ticks - esperado) < TimeSpan.TicksPerSecond;
+            }
+            catch (System.ComponentModel.Win32Exception) { } // acceso denegado: se decide por el nombre
+            return MismoNombre(otro);
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException)
         {
             return false; // no existe ese proceso
         }
+    }
+
+    private static bool MismoNombre(System.Diagnostics.Process otro)
+    {
+        try
+        {
+            using var yo = System.Diagnostics.Process.GetCurrentProcess();
+            return string.Equals(otro.ProcessName, yo.ProcessName, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
     }
 }
 
@@ -442,6 +576,27 @@ internal sealed class EnergiaDeWindows : IEnergiaSistema
             finally { LocalFree(puntero); }
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return null; }
+    }
+
+    public bool ExistePlan(Guid plan)
+    {
+        const uint AccesoPlanes = 16; // ACCESS_SCHEME
+        const uint SinMasElementos = 259; // ERROR_NO_MORE_ITEMS
+        var memoria = Marshal.AllocHGlobal(16);
+        try
+        {
+            for (uint i = 0; i < 1000; i++)
+            {
+                uint tamano = 16;
+                var r = PowerEnumerate(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, AccesoPlanes, i, memoria, ref tamano);
+                if (r == SinMasElementos) return false;
+                if (r != 0) return true; // no se pudo enumerar: ante la duda, existe
+                if (Marshal.PtrToStructure<Guid>(memoria) == plan) return true;
+            }
+            return true;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return true; }
+        finally { Marshal.FreeHGlobal(memoria); }
     }
 
     public uint? Leer(Guid plan, AjusteEnergia ajuste, bool enchufado)
@@ -547,6 +702,9 @@ internal sealed class EnergiaDeWindows : IEnergiaSistema
 
     [DllImport("powrprof.dll")]
     private static extern uint PowerGetActiveScheme(IntPtr raiz, out IntPtr plan);
+
+    [DllImport("powrprof.dll")]
+    private static extern uint PowerEnumerate(IntPtr raiz, IntPtr plan, IntPtr subgrupo, uint acceso, uint indice, IntPtr buffer, ref uint tamano);
 
     [DllImport("powrprof.dll")]
     private static extern uint PowerSetActiveScheme(IntPtr raiz, ref Guid plan);

@@ -211,8 +211,14 @@ internal static class Cli
         if (!args.Contains("--sin-tapa") && Ajustes.Cargar().SeguirConTapaCerrada)
         {
             // Si otra copia (la bandeja) ya cambió la tapa, ella manda: esta no aplica ni restaura (lo decide EnergiaTapa por la marca).
-            if (tapa.Empezar(out var avisoTapa)) Console.WriteLine("tapa cerrada: no suspende mientras se transmite");
-            else if (avisoTapa is not null) Console.WriteLine(avisoTapa);
+            if (!tapa.Empezar(out var avisoTapa)) { if (avisoTapa is not null) Console.WriteLine(avisoTapa); }
+            else Console.WriteLine(tapa.Resultado switch
+            {
+                ResultadoTapa.Cambiada => "tapa cerrada: no suspende mientras se transmite",
+                ResultadoTapa.YaEstaba => "tapa cerrada: la configuración ya evitaba la suspensión; no se cambió nada",
+                ResultadoTapa.DeOtraCopia => "tapa cerrada: otra copia del programa ya la cambió y ella manda (la consola no vigila si esa termina)",
+                _ => "tapa cerrada: NO se pudo cambiar la configuración de energía (mira el registro): cerrar la tapa puede cortar la transmisión",
+            });
             // Ctrl+C, cerrar la consola o terminar el proceso: la tapa se devuelve igual que al salir normalmente.
             AppDomain.CurrentDomain.ProcessExit += (_, _) => tapa.Dispose();
             Console.CancelKeyPress += (_, _) => tapa.Dispose();

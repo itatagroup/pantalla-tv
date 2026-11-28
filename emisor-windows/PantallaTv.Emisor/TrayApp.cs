@@ -37,8 +37,8 @@ internal sealed class TrayApp : ApplicationContext
         _icono.DoubleClick += (_, _) => MostrarVentana();
         // El globo de una versión nueva no tiene botones: hacer clic en él abre la ventana, que tiene la banda.
         _icono.BalloonTipClicked += (_, _) => MostrarVentana();
-        // Si el equipo se apaga o la sesión se cierra con una transmisión en curso, la tapa vuelve a como estaba antes de salir.
-        Microsoft.Win32.SystemEvents.SessionEnding += AlCerrarSesion;
+        // Si el equipo se apaga o la sesión se cierra (SessionEnded: ya no se puede cancelar) con una transmisión en curso, la tapa vuelve a como estaba antes de salir.
+        Microsoft.Win32.SystemEvents.SessionEnded += AlCerrarSesion;
         Application.ApplicationExit += AlSalirDelProceso;
         AppDomain.CurrentDomain.ProcessExit += AlSalirDelProceso;
         _mando.Cambio += AlCambiar;
@@ -194,7 +194,7 @@ internal sealed class TrayApp : ApplicationContext
     private void Alternable(string texto, bool valor, Action<bool> cambiar, bool habilitado = true) =>
         _menu.Items.Add(new ToolStripMenuItem(texto, null, (_, _) => cambiar(!valor)) { Checked = valor, Enabled = habilitado });
 
-    private void AlCerrarSesion(object? remitente, Microsoft.Win32.SessionEndingEventArgs e) => _mando.SoltarEnergia();
+    private void AlCerrarSesion(object? remitente, Microsoft.Win32.SessionEndedEventArgs e) => _mando.SoltarEnergia();
 
     private void AlSalirDelProceso(object? remitente, EventArgs e) => _mando.SoltarEnergia();
 
@@ -210,7 +210,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         if (disposing)
         {
-            Microsoft.Win32.SystemEvents.SessionEnding -= AlCerrarSesion;
+            Microsoft.Win32.SystemEvents.SessionEnded -= AlCerrarSesion;
             Application.ApplicationExit -= AlSalirDelProceso;
             AppDomain.CurrentDomain.ProcessExit -= AlSalirDelProceso;
             _pedidos.Dispose();

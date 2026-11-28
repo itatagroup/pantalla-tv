@@ -25,16 +25,24 @@ Reglas que cuidan lo que no es nuestro:
   transmitía, es suyo y no se pisa.
 - Varias transmisiones a la vez cuentan juntas: se devuelve al detener la última.
 - **Cierre brusco** (el programa muere transmitiendo): antes de cambiar nada se escribe la marca
-  `%AppData%\PantallaTv\tapa-cerrada.marca` con el PID del dueño, el plan y los valores previos de los dos ajustes (el mismo
-  patrón que la marca del monitor virtual). El siguiente arranque la lee y los devuelve, salvo que el dueño siga vivo (otra
+  `%AppData%\PantallaTv\tapa-cerrada.marca` con el PID del dueño **y la hora de inicio de su proceso**, el plan, los valores
+  previos de los dos ajustes y el número de intentos de devolución (el mismo patrón que la marca del monitor virtual). El siguiente arranque la lee y los devuelve, salvo que el dueño siga vivo (otra
   copia del programa transmitiendo). También se recupera al desinstalar y al cerrarse la sesión de Windows o el proceso
-  (la bandeja suelta todo en `SessionEnding`, `ApplicationExit` y `ProcessExit`; la consola, en `ProcessExit` y Ctrl+C).
+  (la bandeja suelta todo en `SessionEnded` —el aviso que ya no se puede cancelar—, `ApplicationExit` y `ProcessExit`; la
+  consola, en `ProcessExit` y Ctrl+C).
 - **La marca es de quien la escribió**: solo esa copia la borra. Si hay una marca de otra copia **viva** (por ejemplo la
   bandeja transmitiendo y la consola a la vez), la segunda no aplica ni restaura nada y solo pide el equipo despierto: el
-  dueño manda. Una marca de un dueño muerto (o la propia, de una devolución que falló) se devuelve antes de aplicar. Un
-  proceso al que Windows no deja mirar (acceso denegado) cuenta como vivo.
+  dueño manda. Si esa dueña deja de estar viva mientras esta copia sigue transmitiendo, la bandeja lo nota en su revisión
+  periódica (cada 15 s) o al empezar otra transmisión, y **toma el cambio**: devuelve lo de la dueña y aplica de nuevo con su
+  propia marca (la consola no tiene esa revisión). Una marca de un dueño muerto (o la propia, de una devolución que falló) se
+  devuelve antes de aplicar, y **se aplica igual** aunque no se logre devolver: lo que quedó pendiente se conserva en la marca nueva.
+- **Quién es «vivo»**: el PID existe **y** su hora de inicio coincide con la de la marca. Tras un apagado brusco otro programa
+  puede haber heredado el mismo número de PID: no cuenta. Si Windows no deja leer la hora (acceso denegado, otra sesión o
+  cuenta) se decide por el nombre del proceso, que se lee sin abrirlo; una marca antigua sin hora también.
 - **Si la devolución falla** (Windows rechaza escribir o no deja leer) la marca **se conserva** y el siguiente arranque
-  reintenta. Límite conocido: si el plan se borró, la marca se reintentará en cada arranque.
+  reintenta, pero **una marca que no se puede cumplir no bloquea para siempre**: si el plan de la marca ya no existe, se anota
+  en el registro y se borra; si falla por otra causa se cuenta el intento en la marca y **al tercero se borra**, anotando en el
+  registro qué valores no se pudieron devolver.
 - **Batería**: con batería (no enchufado) y a **15 % o menos**, el emisor detiene **solo las transmisiones que contaron para
   la tapa**, devuelve los ajustes (cerrar la tapa vuelve a suspender el equipo) y avisa con el globo de la bandeja. Se mira
   cada 15 s; sin dato de batería o enchufado no se detiene nada. Mientras la batería siga baja, **una transmisión nueva no
@@ -141,10 +149,16 @@ Al final se dejaron los valores como estaban al empezar (tapa 0/0 y suspensión 
 
 ## Lista de prueba (2 minutos)
 
+**Qué esperar, según lo medido**: en el notebook de pruebas la tapa ya estaba en «No hacer nada» y la suspensión en «nunca»
+antes de tocar nada. Por eso, **si la transmisión se cortaba al cerrar la tapa, lo más probable es que se estuviera
+transmitiendo el monitor del propio notebook**: el panel interno desaparece del escritorio al cerrarla y la captura se queda
+sin pantalla. Por eso la prueba se hace **dos veces**: una con la **pantalla principal** y otra con el **«Monitor virtual»**,
+anotando **cuál de las dos sigue** al cerrar la tapa.
+
 Con la tele lista y el programa nuevo instalado o corriendo desde la carpeta de compilación:
 
 1. En la ventana, comprobar que **«Seguir transmitiendo con la tapa cerrada»** está marcada.
-2. **Enchufado**: transmitir a la tele (si quieres, el monitor virtual), **cerrar la tapa**, mirar la tele un minuto y abrir la
+2. **Enchufado**: transmitir a la tele (primero la pantalla principal; repetir con el monitor virtual), **cerrar la tapa**, mirar la tele un minuto y abrir la
    tapa. Debería: seguir viéndose y oyéndose en la tele todo el minuto, sin cortes; al abrir, la transmisión sigue.
 3. **Con batería** (desenchufado): lo mismo. Debería ser igual. (A 15 % o menos de batería el programa detiene la
    transmisión y avisa con un globo: es lo esperado.)

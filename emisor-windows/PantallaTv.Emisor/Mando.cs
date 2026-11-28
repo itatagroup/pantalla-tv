@@ -745,7 +745,7 @@ internal sealed partial class Mando : IDisposable
     {
         if (Tapa?.Revisar() is not { } aviso) return;
         Aviso?.Invoke(aviso, ToolTipIcon.Warning);
-        foreach (var t in _transmisiones.Where(x => x.UsaTapa)) Detener(t);
+        foreach (var t in _transmisiones.Where(x => x.UsaTapa && x.EnCurso)) Detener(t);
     }
 
     /// <summary>Al cerrarse la sesión de Windows o el proceso: la tapa y la suspensión vuelven a como estaban (sin esperar a las tareas).</summary>
