@@ -18,7 +18,8 @@ internal sealed class EnergiaFalsa : IEnergiaSistema
     public List<string> Escrituras { get; } = [];
 
     public Guid? PlanActivo() => Plan;
-    public bool ExistePlan(Guid plan) => plan == Plan;
+    public Guid? OtroPlanExiste { get; set; }
+    public bool ExistePlan(Guid plan) => plan == Plan || plan == OtroPlanExiste;
 
     public uint? Leer(Guid plan, AjusteEnergia ajuste, bool enchufado)
     {
@@ -511,6 +512,30 @@ public sealed class EnergiaTapaTests : IDisposable
         Assert.Equal(1u, _win.Ac);
         Assert.Equal(1u, _win.Dc);
         Assert.False(File.Exists(Marca));
+    }
+
+    [Fact]
+    public void Una_marca_pendiente_de_otro_plan_no_se_pisa_y_esa_transmision_no_cambia_nada()
+    {
+        var muerta = Nueva(pid: 100);
+        muerta.Empezar(); // la tapa del plan A quedó en 0 y la marca guarda el 1
+        var planA = _win.Plan;
+        _win.RechazaEscribir = true; // no se puede devolver
+        _win.Plan = Guid.NewGuid();  // el plan activo ahora es otro (existe y es distinto)
+        _win.OtroPlanExiste = planA;
+
+        var escrituras = _win.Escrituras.Count;
+        using var nueva = Nueva(pid: 200);
+        nueva.Empezar();
+
+        Assert.Equal(ResultadoTapa.NoSePudo, nueva.Resultado);
+        var marca = EnergiaTapa.Marca.Leer(File.ReadAllLines(Marca))!;
+        Assert.Equal(planA, marca.Plan); // la marca vieja sigue intacta (salvo el intento)
+        Assert.Equal(1u, marca.TapaAc);
+        Assert.Equal(100, marca.Pid);
+        Assert.Equal(escrituras, _win.Escrituras.Count); // el plan nuevo no se tocó
+        nueva.Terminar();
+        Assert.Equal(planA, EnergiaTapa.Marca.Leer(File.ReadAllLines(Marca))!.Plan);
     }
 
     [Fact]

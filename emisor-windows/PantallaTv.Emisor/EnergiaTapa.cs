@@ -277,7 +277,15 @@ internal sealed class EnergiaTapa : IDisposable
             _resultado = ResultadoTapa.NoSePudo;
             return;
         }
-        if (pendiente is not null && pendiente.Plan != plan) pendiente = null; // de otro plan: se queda en su marca, no se mezcla
+        if (pendiente is not null && pendiente.Plan != plan)
+        {
+            // Una marca pendiente de OTRO plan (se intentó devolver sobre su propio plan, que no hace falta que esté activo, y no se pudo):
+            // no se mezcla ni se pisa, o sus valores originales se perderían. Esta transmisión no cambia nada y la marca vieja queda intacta
+            // para que el próximo arranque reintente.
+            Registro.Anotar("tapa cerrada: quedó sin devolver la configuración de otro plan de energía; no se cambia la de este plan en esta transmisión");
+            _resultado = ResultadoTapa.NoSePudo;
+            return;
+        }
         var previos = new uint?[Lados.Length];
         var leidos = 0;
         for (var i = 0; i < Lados.Length; i++)

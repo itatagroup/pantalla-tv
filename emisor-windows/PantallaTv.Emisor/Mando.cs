@@ -625,6 +625,8 @@ internal sealed partial class Mando : IDisposable
         {
             t.UsaTapa = tapa.Empezar(out var avisoTapa);
             if (avisoTapa is not null) Aviso?.Invoke(avisoTapa, ToolTipIcon.Warning);
+            if (t.UsaTapa && tapa.Resultado == ResultadoTapa.NoSePudo)
+                Aviso?.Invoke("No se pudo cambiar la configuración de energía: si cierras la tapa, la transmisión puede cortarse (detalle en el registro).", ToolTipIcon.Warning);
             if (t.UsaTapa) IniciarVigiaDeBateria();
         }
         try
