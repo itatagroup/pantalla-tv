@@ -2,32 +2,56 @@ using System.Net;
 
 namespace PantallaTv.Emisor.Tests;
 
-/// <summary>Un Windows de mentira: un plan de energía con la acción de la tapa guardada, la batería y lo que se le pidió.</summary>
+/// <summary>Un Windows de mentira: un plan de energía con la acción de la tapa y la espera de suspensión, la batería y lo que se le pidió.</summary>
 internal sealed class EnergiaFalsa : IEnergiaSistema
 {
     public Guid Plan { get; set; } = Guid.NewGuid();
-    public uint? Ac { get; set; } = 1; // suspender
+    public uint? Ac { get; set; } = 1; // tapa: suspender
     public uint? Dc { get; set; } = 1;
+    public uint? EspAc { get; set; } = 1800; // suspender tras 30 min
+    public uint? EspDc { get; set; } = 300;
     public Bateria Bat { get; set; } = new(false, null);
     public bool Despierto { get; private set; }
     public int Reaplicaciones { get; private set; }
     public bool RechazaEscribir { get; set; }
+    public bool NoSeLee { get; set; }
     public List<string> Escrituras { get; } = [];
 
     public Guid? PlanActivo() => Plan;
-    public uint? LeerTapa(Guid plan, bool enchufado) => plan == Plan ? (enchufado ? Ac : Dc) : null;
 
-    public bool EscribirTapa(Guid plan, bool enchufado, uint accion)
+    public uint? Leer(Guid plan, AjusteEnergia ajuste, bool enchufado)
+    {
+        if (plan != Plan || NoSeLee) return null;
+        return (ajuste, enchufado) switch
+        {
+            (AjusteEnergia.AccionTapa, true) => Ac, (AjusteEnergia.AccionTapa, false) => Dc,
+            (_, true) => EspAc, _ => EspDc,
+        };
+    }
+
+    public bool Escribir(Guid plan, AjusteEnergia ajuste, bool enchufado, uint valor)
     {
         if (RechazaEscribir || plan != Plan) return false;
-        if (enchufado) Ac = accion; else Dc = accion;
-        Escrituras.Add($"{(enchufado ? "ac" : "dc")}={accion}");
+        switch (ajuste, enchufado)
+        {
+            case (AjusteEnergia.AccionTapa, true): Ac = valor; break;
+            case (AjusteEnergia.AccionTapa, false): Dc = valor; break;
+            case (_, true): EspAc = valor; break;
+            default: EspDc = valor; break;
+        }
+        Escrituras.Add($"{(ajuste == AjusteEnergia.AccionTapa ? "" : "e")}{(enchufado ? "ac" : "dc")}={valor}");
         return true;
     }
 
     public void Reaplicar(Guid plan) => Reaplicaciones++;
     public void MantenerDespierto(bool activo) => Despierto = activo;
     public Bateria LeerBateria() => Bat;
+}
+
+internal static class EnergiaTapaPruebas
+{
+    /// <summary>Empieza una transmisión sin mirar el aviso (la mayoría de las pruebas no lo necesitan).</summary>
+    public static bool Empezar(this EnergiaTapa tapa) => tapa.Empezar(out _);
 }
 
 /// <summary>Lo que hace <see cref="EnergiaTapa"/> con la tapa y la suspensión, sin tocar el plan de energía de verdad.</summary>
@@ -88,7 +112,7 @@ public sealed class EnergiaTapaTests : IDisposable
 
         Assert.Equal(EnergiaTapa.NoHacerNada, _win.Ac); // la otra sigue transmitiendo
         Assert.True(_win.Despierto);
-        Assert.Equal(2, _win.Escrituras.Count); // la segunda no volvió a escribir: ya estaba aplicada
+        Assert.Equal(4, _win.Escrituras.Count); // la segunda no volvió a escribir: ya estaba aplicada (tapa y espera, enchufado y batería)
 
         tapa.Terminar();
 
@@ -109,7 +133,7 @@ public sealed class EnergiaTapaTests : IDisposable
 
         Assert.Equal(0u, _win.Ac);
         Assert.Equal(1u, _win.Dc);
-        Assert.Equal(["dc=0", "dc=1"], _win.Escrituras); // solo el lado que cambió
+        Assert.Equal(["dc=0", "dc=1"], _win.Escrituras.Where(e => !e.StartsWith('e'))); // de la tapa, solo el lado que cambió
     }
 
     [Fact]
@@ -117,6 +141,8 @@ public sealed class EnergiaTapaTests : IDisposable
     {
         _win.Ac = 0;
         _win.Dc = 0;
+        _win.EspAc = 0;
+        _win.EspDc = 0;
         using var tapa = Nueva();
 
         tapa.Empezar();
@@ -248,9 +274,9 @@ public sealed class EnergiaTapaTests : IDisposable
     [InlineData(100, false)]
     public void El_umbral_de_bateria_es_15_por_ciento_o_menos(int porcentaje, bool debeFrenar)
     {
-        _win.Bat = new Bateria(true, porcentaje);
         using var tapa = Nueva();
-        tapa.Empezar();
+        tapa.Empezar(); // con la carga bien: cuenta
+        _win.Bat = new Bateria(true, porcentaje);
 
         Assert.Equal(debeFrenar, tapa.Revisar() is not null);
     }
@@ -292,14 +318,153 @@ public sealed class EnergiaTapaTests : IDisposable
     }
 
     [Fact]
+    public void Tambien_pone_la_suspension_por_inactividad_en_nunca_y_la_devuelve()
+    {
+        _win.EspAc = 1800;
+        _win.EspDc = 300;
+        using var tapa = Nueva();
+
+        tapa.Empezar();
+
+        Assert.Equal(0u, _win.EspAc);
+        Assert.Equal(0u, _win.EspDc);
+
+        tapa.Terminar();
+
+        Assert.Equal(1800u, _win.EspAc);
+        Assert.Equal(300u, _win.EspDc);
+    }
+
+    [Fact]
+    public void Un_cambio_manual_de_la_espera_tampoco_se_pisa_y_la_marca_guarda_ambos_ajustes()
+    {
+        using var tapa = Nueva();
+        tapa.Empezar();
+        var marca = EnergiaTapa.Marca.Leer(File.ReadAllLines(Marca));
+        Assert.Equal(1800u, marca!.EsperaAc);
+        _win.EspDc = 900; // la persona la cambió a mano
+
+        tapa.Terminar();
+
+        Assert.Equal(1800u, _win.EspAc);
+        Assert.Equal(900u, _win.EspDc);
+    }
+
+    [Fact]
+    public void Terminar_sin_haber_escrito_la_marca_no_borra_la_de_otra_copia()
+    {
+        var duena = Nueva(pid: 100);
+        duena.Empezar();
+        Assert.True(File.Exists(Marca));
+
+        using var otra = new EnergiaTapa(_win, Marca, 200, pid => pid == 100); // el dueño sigue vivo
+        otra.Empezar();
+        otra.Terminar();
+
+        Assert.True(File.Exists(Marca)); // la marca es de la otra
+        Assert.Equal(0u, _win.Ac);       // y la otra no restauró nada
+        Assert.Equal(100, EnergiaTapa.Marca.Leer(File.ReadAllLines(Marca))!.Pid);
+    }
+
+    [Fact]
+    public void Si_otra_copia_viva_ya_cambio_la_tapa_esta_no_aplica_pero_pide_el_equipo_despierto()
+    {
+        var duena = Nueva(pid: 100);
+        duena.Empezar();
+        var antes = _win.Escrituras.Count;
+
+        using var otra = new EnergiaTapa(_win, Marca, 200, pid => pid == 100);
+        otra.Empezar();
+
+        Assert.Equal(antes, _win.Escrituras.Count);
+        Assert.True(_win.Despierto);
+    }
+
+    [Fact]
+    public void Si_la_restauracion_falla_se_conserva_la_marca_y_el_siguiente_arranque_reintenta()
+    {
+        var primera = Nueva(pid: 100);
+        primera.Empezar();
+        _win.RechazaEscribir = true; // Windows rechaza la devolución
+
+        primera.Terminar();
+
+        Assert.True(File.Exists(Marca));
+        Assert.Equal(0u, _win.Ac);
+
+        _win.RechazaEscribir = false;
+        using var siguiente = Nueva(pid: 200);
+        siguiente.Recuperar();
+
+        Assert.Equal(1u, _win.Ac);
+        Assert.False(File.Exists(Marca));
+    }
+
+    [Fact]
+    public void Si_no_se_puede_leer_al_devolver_se_conserva_la_marca()
+    {
+        var primera = Nueva(pid: 100);
+        primera.Empezar();
+        _win.NoSeLee = true;
+
+        primera.Terminar();
+
+        Assert.True(File.Exists(Marca));
+    }
+
+    [Fact]
+    public void Una_marca_vieja_se_devuelve_antes_de_aplicar_y_no_se_pierde_el_valor_original()
+    {
+        var muerta = Nueva(pid: 100);
+        muerta.Empezar(); // muere sin devolver: la tapa quedó en 0, la marca guarda el 1
+
+        using var nueva = Nueva(pid: 200); // sin llamar a Recuperar: Aplicar lo hace solo
+        nueva.Empezar();
+        nueva.Terminar();
+
+        Assert.Equal(1u, _win.Ac);
+        Assert.Equal(1u, _win.Dc);
+    }
+
+    [Fact]
+    public void Con_bateria_baja_una_transmision_nueva_no_cuenta_ni_toca_la_tapa_y_avisa_una_sola_vez()
+    {
+        _win.Bat = new Bateria(true, 10);
+        using var tapa = Nueva();
+
+        var cuenta1 = tapa.Empezar(out var aviso1);
+        var cuenta2 = tapa.Empezar(out var aviso2);
+
+        Assert.False(cuenta1);
+        Assert.False(cuenta2);
+        Assert.Contains("10 %", aviso1);
+        Assert.Null(aviso2);
+        Assert.Equal(0, tapa.Activas);
+        Assert.Empty(_win.Escrituras);
+        Assert.False(_win.Despierto);
+
+        _win.Bat = new Bateria(false, 10); // enchufó el cargador
+        Assert.True(tapa.Empezar(out _));
+        Assert.Equal(0u, _win.Ac);
+    }
+
+    [Fact]
+    public void DuenoVivo_distingue_el_proceso_propio_de_uno_que_no_existe()
+    {
+        Assert.True(EnergiaTapa.DuenoVivo(Environment.ProcessId));
+        Assert.False(EnergiaTapa.DuenoVivo(int.MaxValue - 7));
+    }
+
+    [Fact]
     public void La_marca_se_escribe_y_se_lee_igual()
     {
-        var marca = new EnergiaTapa.Marca(4321, Guid.NewGuid(), 1, null);
+        var marca = new EnergiaTapa.Marca(4321, Guid.NewGuid(), 1, null, 1800, 300);
 
         var leida = EnergiaTapa.Marca.Leer(marca.Texto().Split('\n'));
 
         Assert.Equal(marca, leida);
         Assert.Null(EnergiaTapa.Marca.Leer(["1", "no-es-un-guid", "ac=1", "dc=1"]));
+        Assert.NotNull(EnergiaTapa.Marca.Leer(["1", Guid.NewGuid().ToString(), "ac=1", "dc=-"])); // sin las líneas de la espera (marca antigua)
         Assert.Null(EnergiaTapa.Marca.Leer(["1", Guid.NewGuid().ToString(), "ac=x", "dc=1"]));
     }
 }
@@ -401,6 +566,28 @@ public sealed class MandoTapaTests : IDisposable
         Assert.Equal(1u, _win.Ac);
         Assert.Equal(1u, _win.Dc);
         Assert.Contains(_avisos, a => a.Texto.Contains("14 %") && a.Icono == ToolTipIcon.Warning);
+    }
+
+    [Fact]
+    public async Task Con_bateria_baja_solo_se_detienen_las_que_contaron_y_la_nueva_transmite_sin_tocar_la_tapa()
+    {
+        using var mando = Nuevo();
+        await Iniciar(mando, Sala, "virtual"); // cuenta (batería bien)
+        _win.Bat = new Bateria(true, 12);
+        await Iniciar(mando, Pieza, "virtual2"); // empieza con la batería ya baja: no cuenta
+        Assert.Contains(_avisos, a => a.Texto.Contains("12 %") && a.Texto.Contains("no impide"));
+
+        mando.RevisarEnergia();
+
+        await Esperar(() => mando.Transmisiones.Count(t => t.EnCurso) == 1, "solo se detuvo la primera");
+        Assert.True(mando.Transmisiones.Single(t => t.EnCurso).Receptor == Pieza);
+        Assert.Equal(1u, _win.Ac); // la tapa volvió a suspender
+        var avisosAntes = _avisos.Count;
+
+        mando.RevisarEnergia(); // no corta cada 15 s
+        Assert.Equal(avisosAntes, _avisos.Count);
+        Assert.True(mando.Transmitiendo);
+        mando.Detener();
     }
 
     [Fact]

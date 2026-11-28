@@ -208,7 +208,15 @@ internal static class Cli
         // Como la bandeja: la tapa cerrada no suspende el equipo mientras dura la transmisión (se devuelve al salir). Sin la vigilancia
         // de la batería: esto es para probar, con --seg o Ctrl+C.
         using var tapa = EnergiaTapa.Crear();
-        if (!args.Contains("--sin-tapa") && Ajustes.Cargar().SeguirConTapaCerrada) tapa.Empezar();
+        if (!args.Contains("--sin-tapa") && Ajustes.Cargar().SeguirConTapaCerrada)
+        {
+            // Si otra copia (la bandeja) ya cambió la tapa, ella manda: esta no aplica ni restaura (lo decide EnergiaTapa por la marca).
+            if (tapa.Empezar(out var avisoTapa)) Console.WriteLine("tapa cerrada: no suspende mientras se transmite");
+            else if (avisoTapa is not null) Console.WriteLine(avisoTapa);
+            // Ctrl+C, cerrar la consola o terminar el proceso: la tapa se devuelve igual que al salir normalmente.
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => tapa.Dispose();
+            Console.CancelKeyPress += (_, _) => tapa.Dispose();
+        }
 
         var eleccion = Texto(args, "--monitor");
         Monitores.Preparado preparado;

@@ -8,10 +8,12 @@ internal static class Program
         // Antes que nada: es el proceso elevado que lanzó el instalador o la bandeja (ver Controlador).
         if (args.Contains("--instalar-controlador") || args.Contains("--quitar-controlador")
             || args.Contains("--reubicar-monitor-virtual")) return Controlador.EjecutarOrdenElevada(args);
+        // Si el programa anterior se cerró de golpe transmitiendo, la tapa vuelve a como estaba (también al desinstalar: si no, quedaría
+        // cambiada para siempre). Si el dueño de la marca sigue vivo, no se toca.
+        EnergiaTapa.Crear().Recuperar();
         if (args.Contains("--desinstalar")) return Instalador.Desinstalar(args);
         if (Instalacion.EsInstalador(args, Environment.ProcessPath)) return Instalador.Instalar(args);
         MonitorVirtual.RecuperarSiQuedoConectado();
-        EnergiaTapa.Crear().Recuperar(); // si se cerró de golpe transmitiendo, la tapa vuelve a como estaba
         if (Cli.Pedido(args)) return Cli.EjecutarAsync(args).GetAwaiter().GetResult();
 
         // Una sola instancia: abrirlo dos veces dejaría dos íconos y dos escuchas del mismo puerto. La segunda le

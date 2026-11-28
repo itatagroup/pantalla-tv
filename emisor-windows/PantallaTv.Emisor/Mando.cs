@@ -613,18 +613,22 @@ internal sealed partial class Mando : IDisposable
         t.Emision = emision;
 
         lock (_cerrojo) _transmisiones = [.. _transmisiones, t];
-        // Con la casilla marcada, la tapa cerrada no suspende el equipo mientras haya una transmisión (se suelta en el finally de la tarea).
-        if (a.SeguirConTapaCerrada && Tapa is { } tapa)
-        {
-            t.UsaTapa = true;
-            tapa.Empezar();
-            IniciarVigiaDeBateria();
-        }
         var vivo = t.Vivo;
         var nombreMonitor = pantalla;
         // El monitor virtual a la medida de la tele: el modo elegido a mano o, si no, el que ella informa.
         var tele = _pantallaDe(receptor);
         var modoVirtual = LeerModo(a.ModoMonitorVirtual) ?? (tele is { } tl ? ModoAutomatico(tl) : null);
+        // Con la casilla marcada, la tapa cerrada no suspende el equipo mientras haya una transmisión (se suelta en el finally de la
+        // tarea). Va lo último antes de lanzarla: si algo lanza antes, no queda una cuenta sin cerrar. Con batería baja esta transmisión
+        // no cuenta: transmite normal y la tapa suspende como siempre.
+        if (a.SeguirConTapaCerrada && Tapa is { } tapa)
+        {
+            t.UsaTapa = tapa.Empezar(out var avisoTapa);
+            if (avisoTapa is not null) Aviso?.Invoke(avisoTapa, ToolTipIcon.Warning);
+            if (t.UsaTapa) IniciarVigiaDeBateria();
+        }
+        try
+        {
         t.Tarea = Task.Run(async () =>
         {
             Monitores.Preparado? preparado = null;
@@ -693,6 +697,12 @@ internal sealed partial class Mando : IDisposable
                 EnLaInterfaz(() => Reposar(t));
             }
         }, CancellationToken.None);
+        }
+        catch
+        {
+            if (t.UsaTapa) Tapa?.Terminar();
+            throw;
+        }
         Cambio?.Invoke();
         return true;
     }
@@ -702,7 +712,17 @@ internal sealed partial class Mando : IDisposable
         lock (_cerrojo)
             _vigiaBateria ??= new System.Threading.Timer(_ =>
             {
-                if (Tapa is not { Activas: > 0 }) { PararVigiaDeBateria(); return; }
+                // La comprobación y el apagado van bajo el mismo cerrojo que crea el temporizador: una transmisión que empieza justo
+                // ahora (primero suma a la cuenta, después pide el temporizador) o lo encuentra vivo o lo crea de nuevo.
+                lock (_cerrojo)
+                {
+                    if (Tapa is not { Activas: > 0 })
+                    {
+                        _vigiaBateria?.Dispose();
+                        _vigiaBateria = null;
+                        return;
+                    }
+                }
                 _ui.Post(_ => RevisarEnergia(), null);
             }, null, TimeSpan.FromSeconds(5), CadaRevisionDeBateria);
     }
@@ -717,14 +737,22 @@ internal sealed partial class Mando : IDisposable
     }
 
     /// <summary>
-    /// Con batería baja (<see cref="EnergiaTapa.UmbralBateria"/> % o menos) se detienen las transmisiones y la tapa vuelve a suspender
-    /// el equipo; se avisa con el globo. Lo llama el temporizador (en el hilo de la interfaz); las pruebas, a mano.
+    /// Con batería baja (<see cref="EnergiaTapa.UmbralBateria"/> % o menos) se detienen las transmisiones que contaron para la tapa (las
+    /// que empezaron con la batería ya baja siguen) y la tapa vuelve a suspender el equipo; se avisa con el globo. Lo llama el
+    /// temporizador (en el hilo de la interfaz); las pruebas, a mano.
     /// </summary>
     internal void RevisarEnergia()
     {
         if (Tapa?.Revisar() is not { } aviso) return;
         Aviso?.Invoke(aviso, ToolTipIcon.Warning);
-        Detener();
+        foreach (var t in _transmisiones.Where(x => x.UsaTapa)) Detener(t);
+    }
+
+    /// <summary>Al cerrarse la sesión de Windows o el proceso: la tapa y la suspensión vuelven a como estaban (sin esperar a las tareas).</summary>
+    internal void SoltarEnergia()
+    {
+        PararVigiaDeBateria();
+        Tapa?.Dispose();
     }
 
     /// <summary>Detiene todas las transmisiones.</summary>

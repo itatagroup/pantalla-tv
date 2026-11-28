@@ -10,25 +10,37 @@ transmisiones detenidas. El comando de consola `--cli` hace lo mismo (se apaga c
 Mientras haya **al menos una transmisión en curso**:
 
 1. Pone la acción de «cerrar la tapa» del plan de energía activo en **No hacer nada**, enchufado y con batería.
-2. Pide a Windows que **no suspenda el equipo por inactividad** (una petición de energía, sin tocar la pantalla: el panel
-   interno puede apagarse).
+2. Pone el plazo de **suspensión por inactividad** del mismo plan en **0 = nunca**, enchufado y con batería (por qué: ver
+   «Mecanismo»).
+3. Pide a Windows que **no suspenda el equipo** (una petición de energía, sin tocar la pantalla: el panel interno puede
+   apagarse).
 
-Al terminar la última transmisión (o al salir del programa) deja la acción de la tapa **como estaba**.
+Al terminar la última transmisión (o al salir del programa) deja los dos ajustes **como estaban**.
 
 Reglas que cuidan lo que no es nuestro:
 
-- Solo se anota para devolver el lado (enchufado / batería) que realmente cambió: si ya estaba en «No hacer nada», no se
-  toca ni se «devuelve».
+- Solo se anota para devolver el ajuste y el lado (tapa o suspensión; enchufado o batería) que realmente cambió: si ya estaba
+  en «No hacer nada» / «nunca», no se toca ni se «devuelve».
 - Al devolver, **solo se escribe si el valor sigue como lo dejó el emisor**. Si la persona lo cambió a mano mientras
   transmitía, es suyo y no se pisa.
 - Varias transmisiones a la vez cuentan juntas: se devuelve al detener la última.
 - **Cierre brusco** (el programa muere transmitiendo): antes de cambiar nada se escribe la marca
-  `%AppData%\PantallaTv\tapa-cerrada.marca` con el PID del dueño, el plan y los valores previos (el mismo patrón que la
-  marca del monitor virtual). El siguiente arranque la lee y devuelve la acción, salvo que el dueño siga vivo (otra copia
-  del programa transmitiendo).
-- **Batería**: con batería (no enchufado) y a **15 % o menos**, el emisor detiene todas las transmisiones, devuelve la tapa
-  (cerrarla vuelve a suspender el equipo) y avisa con el globo de la bandeja. Se mira cada 15 s; sin dato de batería o
-  enchufado no se detiene nada. El comando `--cli` no vigila la batería (es una herramienta de prueba).
+  `%AppData%\PantallaTv\tapa-cerrada.marca` con el PID del dueño, el plan y los valores previos de los dos ajustes (el mismo
+  patrón que la marca del monitor virtual). El siguiente arranque la lee y los devuelve, salvo que el dueño siga vivo (otra
+  copia del programa transmitiendo). También se recupera al desinstalar y al cerrarse la sesión de Windows o el proceso
+  (la bandeja suelta todo en `SessionEnding`, `ApplicationExit` y `ProcessExit`; la consola, en `ProcessExit` y Ctrl+C).
+- **La marca es de quien la escribió**: solo esa copia la borra. Si hay una marca de otra copia **viva** (por ejemplo la
+  bandeja transmitiendo y la consola a la vez), la segunda no aplica ni restaura nada y solo pide el equipo despierto: el
+  dueño manda. Una marca de un dueño muerto (o la propia, de una devolución que falló) se devuelve antes de aplicar. Un
+  proceso al que Windows no deja mirar (acceso denegado) cuenta como vivo.
+- **Si la devolución falla** (Windows rechaza escribir o no deja leer) la marca **se conserva** y el siguiente arranque
+  reintenta. Límite conocido: si el plan se borró, la marca se reintentará en cada arranque.
+- **Batería**: con batería (no enchufado) y a **15 % o menos**, el emisor detiene **solo las transmisiones que contaron para
+  la tapa**, devuelve los ajustes (cerrar la tapa vuelve a suspender el equipo) y avisa con el globo de la bandeja. Se mira
+  cada 15 s; sin dato de batería o enchufado no se detiene nada. Mientras la batería siga baja, **una transmisión nueva no
+  cambia la tapa**: transmite normal, el equipo suspende como siempre al cerrar la tapa, y se avisa **una sola vez** con el
+  globo (no se corta cada 15 s). Al enchufar el cargador, las nuevas vuelven a contar. El comando `--cli` no vigila la batería
+  (es una herramienta de prueba) pero sí suelta todo al salir.
 
 Código: `EnergiaTapa.cs` (la lógica, con una interfaz `IEnergiaSistema` para probarla con un falso, y `EnergiaDeWindows` con
 las llamadas nativas); `Mando` la cuenta al empezar y terminar cada transmisión y revisa la batería; pruebas en
@@ -53,10 +65,18 @@ tapa la cortaría). No se agregó ninguna elevación nueva.
 El ajuste puede estar **oculto** en `powercfg /q` (planes de fabricante): la API lo lee y escribe
 igual; `powercfg /qh` lo muestra.
 
-**Suspensión por inactividad**: `PowerCreateRequest` + `PowerSetRequest` con `PowerRequestSystemRequired`, y también
+**Petición de energía**: `PowerCreateRequest` + `PowerSetRequest` con `PowerRequestSystemRequired`, y también
 `PowerRequestExecutionRequired`. Se prefirió a `SetThreadExecutionState` porque no depende de un hilo vivo y aparece en
 `powercfg /requests` (que pide administrador para verse). No se pide `PowerRequestDisplayRequired`: la pantalla interna
 puede apagarse.
+
+**Plazo de suspensión por inactividad en «nunca»**: la página de `PowerSetRequest` (fuente abajo) dice que, en **Modo de espera
+moderno con batería**, las peticiones `SystemRequired` y `ExecutionRequired` **terminan 5 minutos después de que vence el
+plazo de suspensión por inactividad**. Una petición sola no basta con batería, así que mientras se transmite también se
+pone `GUID_STANDBY_TIMEOUT` (`29f6c1db-86da-48c5-9fdb-f2b67b1f44da`, en `GUID_SLEEP_SUBGROUP`
+`238c9fa8-0aad-41ed-83f4-97be242c8f20`) en 0 = nunca, enchufado y con batería, con el mismo esquema que la tapa: se guarda lo
+previo en la marca, se devuelve solo si sigue como lo dejó el emisor y se recupera tras un cierre brusco. Cuando un plan no
+expone el ajuste (no se puede leer) no se toca. La suspensión con la batería baja la cubre la regla del 15 %.
 
 **Batería**: `GetSystemPowerStatus` (`ACLineStatus` = 0 sin enchufar, `BatteryFlag` 128 = sin batería, 255 = desconocida,
 `BatteryLifePercent` 0 a 100).
@@ -69,15 +89,13 @@ puede apagarse.
 - `PowerReadACValueIndex` / `PowerWriteACValueIndex` (y las DC) y `PowerSetActiveScheme`:
   `https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powerwriteacvalueindex`,
   `https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powersetactivescheme`
-- `PowerCreateRequest` / `PowerSetRequest` / `POWER_REQUEST_TYPE`:
+- `PowerCreateRequest` / `PowerSetRequest` (esta última es la que dice lo del plazo de inactividad en Modo de espera moderno
+  con batería):
   `https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powercreaterequest`,
-  `https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-power_request_type`
+  `https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest`
 - `GetSystemPowerStatus`: `https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getsystempowerstatus`
 - Modo de espera moderno y el moderador de actividad de escritorio (por qué la petición de ejecución):
   `https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/modern-standby`
-
-Las direcciones se anotaron de memoria al escribir esto (sin conexión desde la sesión): si alguna cambió, el nombre de la API
-basta para encontrarla.
 
 ## Pantallas al cerrar la tapa
 
@@ -99,24 +117,27 @@ En el notebook de pruebas el plan activo (de fabricante) ya tenía la acción de
 empezar las pruebas. Es decir, con ese plan el cambio de tapa no altera nada y la suspensión que se ve al cerrarla viene de
 otro lado: lo más probable es el **Modo de espera moderno (S0)**, que apaga la pantalla y congela los programas de escritorio
 (moderador de actividad de escritorio) aunque la tapa esté en «No hacer nada». Por eso el emisor, además, mantiene dos
-peticiones de energía (sistema y ejecución requeridos). **Falta comprobar en la práctica** que esas peticiones bastan; es lo
-primero que mide la lista de prueba. Si no bastan, el siguiente paso es investigar qué suspende (`powercfg /sleepstudy` y
+peticiones de energía (sistema y ejecución requeridos) y, por lo que dice la página de `PowerSetRequest`, el plazo de
+suspensión en «nunca» (con batería las peticiones vencen 5 minutos después del plazo). **Falta comprobar en la práctica** que
+basta; es lo primero que mide la lista de prueba. Si no bastan, el siguiente paso es investigar qué suspende (`powercfg /sleepstudy` y
 `powercfg /requests` como administrador) y, si hace falta, mantener también la pantalla encendida en la tele (no el panel).
 
 ## Cómo se verificó en el PC de pruebas
 
-Sin cerrar la tapa ni suspender el equipo. Con el plan activo en AC = 1 y DC = 1 (puesto para la prueba, a mano), y lectura
-de los valores con las mismas API:
+Sin cerrar la tapa ni suspender el equipo. Con el plan activo puesto a mano para la prueba en tapa 1/1 y suspensión 1800/300 s
+(enchufado/batería), y lectura de los valores con las mismas API:
 
-| Momento | Enchufado | Con batería |
+| Momento | Tapa (enchufado / batería) | Suspensión (enchufado / batería) |
 |---|---|---|
-| Antes de transmitir | 1 | 1 |
-| Durante (`--cli --reconectar`, la marca existe) | 0 | 0 |
-| Al terminar (`--seg`) | 1 | 1 |
-| Durante, y matando el proceso con la marca puesta | 0 | 0 |
-| Siguiente arranque del programa | 1 | 1 (marca borrada) |
+| Antes de transmitir | 1 / 1 | 1800 / 300 |
+| Durante (`--cli --reconectar`, la marca existe con los cuatro valores) | 0 / 0 | 0 / 0 |
+| Al terminar (`--seg`) | 1 / 1 | 1800 / 300 (marca borrada) |
+| Matando el proceso: la marca queda | 0 / 0 | 0 / 0 |
+| Siguiente arranque del programa | 1 / 1 | 1800 / 300 (marca borrada) |
+| Dos copias a la vez: la segunda termina antes | 0 / 0 (sigue, la marca es de la primera) | 0 / 0 |
+| Al terminar la primera | 1 / 1 | 1800 / 300 (marca borrada) |
 
-Al final se dejaron los valores como estaban al empezar (0 y 0).
+Al final se dejaron los valores como estaban al empezar (tapa 0/0 y suspensión 0/0).
 
 ## Lista de prueba (2 minutos)
 
