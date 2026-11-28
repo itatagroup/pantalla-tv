@@ -71,6 +71,17 @@ internal sealed partial class Mando : IDisposable
     internal Func<bool> HayCable { get; init; } =
         Environment.GetEnvironmentVariable("PANTALLATV_SIN_VBCABLE") == "1" ? () => false : AudioExclusivo.HayCable;
 
+    /// <summary>
+    /// Que la tapa cerrada no suspenda el equipo mientras se transmite (<see cref="EnergiaTapa"/>). Null = no se toca la energía: las
+    /// pruebas no lo ponen, para no cambiar el plan de energía de quien las corre; <see cref="Crear"/> pone el de verdad.
+    /// </summary>
+    internal EnergiaTapa? Tapa { get; init; }
+
+    private System.Threading.Timer? _vigiaBateria;
+
+    /// <summary>Cada cuánto se mira la batería mientras se transmite.</summary>
+    private static readonly TimeSpan CadaRevisionDeBateria = TimeSpan.FromSeconds(15);
+
     /// <summary>Para las pruebas: el rectángulo del monitor en el escritorio (si no, el de <see cref="Monitores.Pantallas"/>); null si no se encuentra.</summary>
     internal Func<Monitor, System.Drawing.Rectangle?> LimitesDeMonitor { get; init; } = LimitesEnElEscritorio;
 
@@ -113,7 +124,7 @@ internal sealed partial class Mando : IDisposable
         descubridor.Iniciar();
         problemaRed = descubridor.Problema;
         var mando = new Mando(Ajustes.Cargar(), ui, descubridor.Vigentes, descubridor, ComprobadorActualizaciones.Crear(manifiesto),
-            pantallaDe: descubridor.PantallaDe);
+            pantallaDe: descubridor.PantallaDe) { Tapa = EnergiaTapa.Crear() };
         if (mando.PuedeIniciarConWindows) Instalacion.ActualizarInicioConWindows(Environment.ProcessPath!);
         mando.IniciarActualizaciones();
         return mando;
@@ -602,6 +613,13 @@ internal sealed partial class Mando : IDisposable
         t.Emision = emision;
 
         lock (_cerrojo) _transmisiones = [.. _transmisiones, t];
+        // Con la casilla marcada, la tapa cerrada no suspende el equipo mientras haya una transmisión (se suelta en el finally de la tarea).
+        if (a.SeguirConTapaCerrada && Tapa is { } tapa)
+        {
+            t.UsaTapa = true;
+            tapa.Empezar();
+            IniciarVigiaDeBateria();
+        }
         var vivo = t.Vivo;
         var nombreMonitor = pantalla;
         // El monitor virtual a la medida de la tele: el modo elegido a mano o, si no, el que ella informa.
@@ -670,11 +688,43 @@ internal sealed partial class Mando : IDisposable
             {
                 preparado?.Liberar(); // quita el monitor virtual del escritorio si lo conectamos nosotros
                 telemetria?.Dispose();
+                // Aquí y no en Reposar: esa solo corre si la transmisión sigue en la lista, y la cuenta de la tapa tiene que cerrarse siempre.
+                if (t.UsaTapa) Tapa?.Terminar();
                 EnLaInterfaz(() => Reposar(t));
             }
         }, CancellationToken.None);
         Cambio?.Invoke();
         return true;
+    }
+
+    private void IniciarVigiaDeBateria()
+    {
+        lock (_cerrojo)
+            _vigiaBateria ??= new System.Threading.Timer(_ =>
+            {
+                if (Tapa is not { Activas: > 0 }) { PararVigiaDeBateria(); return; }
+                _ui.Post(_ => RevisarEnergia(), null);
+            }, null, TimeSpan.FromSeconds(5), CadaRevisionDeBateria);
+    }
+
+    private void PararVigiaDeBateria()
+    {
+        lock (_cerrojo)
+        {
+            _vigiaBateria?.Dispose();
+            _vigiaBateria = null;
+        }
+    }
+
+    /// <summary>
+    /// Con batería baja (<see cref="EnergiaTapa.UmbralBateria"/> % o menos) se detienen las transmisiones y la tapa vuelve a suspender
+    /// el equipo; se avisa con el globo. Lo llama el temporizador (en el hilo de la interfaz); las pruebas, a mano.
+    /// </summary>
+    internal void RevisarEnergia()
+    {
+        if (Tapa?.Revisar() is not { } aviso) return;
+        Aviso?.Invoke(aviso, ToolTipIcon.Warning);
+        Detener();
     }
 
     /// <summary>Detiene todas las transmisiones.</summary>
@@ -816,6 +866,8 @@ internal sealed partial class Mando : IDisposable
             // la transmisión terminó con error: al salir ya no importa
         }
         MonitorVirtual.LiberarSiEsNuestro(); // por si la tarea no alcanzó
+        PararVigiaDeBateria();
+        Tapa?.Dispose(); // la tapa vuelve a como estaba aunque una tarea no alcanzara a soltarla
     }
 
     // ── Lo que llega de la emisión (en el hilo de la interfaz) ──────────────────────────────────
@@ -983,6 +1035,8 @@ internal sealed partial class Mando : IDisposable
     public void Dispose()
     {
         _propio?.Dispose();
+        PararVigiaDeBateria();
+        Tapa?.Dispose();
         foreach (var t in _transmisiones) t.Cancelar?.Dispose();
         LiberarActualizaciones();
     }

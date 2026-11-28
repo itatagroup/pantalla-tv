@@ -23,6 +23,11 @@ internal sealed class Ajustes
     public string? ModoMonitorVirtual { get; set; }
     /// <summary>Si se corta la conexión, volver a intentarlo solo hasta que el usuario detenga.</summary>
     public bool Reconectar { get; set; } = true;
+    /// <summary>
+    /// Mientras se transmite, la tapa cerrada del notebook no suspende el equipo (<see cref="EnergiaTapa"/>). Al terminar todo
+    /// vuelve a como estaba.
+    /// </summary>
+    public bool SeguirConTapaCerrada { get; set; } = true;
     /// <summary>Ya se avisó una vez que cerrar la ventana deja el programa en la bandeja.</summary>
     public bool AvisoBandejaVisto { get; set; }
 

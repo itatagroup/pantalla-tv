@@ -11,6 +11,7 @@ internal static class Program
         if (args.Contains("--desinstalar")) return Instalador.Desinstalar(args);
         if (Instalacion.EsInstalador(args, Environment.ProcessPath)) return Instalador.Instalar(args);
         MonitorVirtual.RecuperarSiQuedoConectado();
+        EnergiaTapa.Crear().Recuperar(); // si se cerró de golpe transmitiendo, la tapa vuelve a como estaba
         if (Cli.Pedido(args)) return Cli.EjecutarAsync(args).GetAwaiter().GetResult();
 
         // Una sola instancia: abrirlo dos veces dejaría dos íconos y dos escuchas del mismo puerto. La segunda le

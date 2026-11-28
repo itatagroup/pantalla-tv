@@ -283,3 +283,10 @@ externo duplicado sí volvería (no probado).
 - **El virtual va sin búfer**: el búfer lo elige la tele (0,5 s por defecto), pero cuando el monitor es el virtual
   el emisor marca la sesión como interactiva (bandera del `HELLO`, ver `protocolo.md`) y la tele la muestra sin
   búfer, para que el ratón no se atrase. Desde la 0.9.0 el emisor ya no tiene opción de retardo.
+
+## Con la tapa del notebook cerrada
+
+Cerrar la tapa apaga el panel interno y, con la configuración habitual de Windows, suspende el equipo: la transmisión se corta,
+también la del monitor virtual. Desde esta versión el emisor lo evita mientras transmite (y lo devuelve al terminar); el
+monitor virtual no depende del panel interno, así que sigue conectado. Mecanismo, límites y lista de prueba en
+`docs/tapa-cerrada.md`.

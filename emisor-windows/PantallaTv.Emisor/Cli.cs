@@ -8,7 +8,7 @@ namespace PantallaTv.Emisor;
 /// Modo de consola para probar y automatizar sin la bandeja.
 /// <code>
 /// PantallaTv.exe --descubrir [--seg 6]
-/// PantallaTv.exe --cli --ip 10.0.0.20 [--puerto 5600] [--fps 60] [--kbps 8000] [--seg 30] [--telemetria] [--sin-audio] [--no-silenciar] [--tuberia nativa|amf-gpu|amf|nvenc|qsv|mf|x264] (sin --tuberia: la nativa y, si falla, las de ffmpeg si está) [--clave 4] [--codec-extra "-enforce_hrd 0"] [--monitor 1|virtual|virtual2|virtual3|virtual4] [--reconectar]
+/// PantallaTv.exe --cli --ip 10.0.0.20 [--puerto 5600] [--fps 60] [--kbps 8000] [--seg 30] [--telemetria] [--sin-audio] [--no-silenciar] [--tuberia nativa|amf-gpu|amf|nvenc|qsv|mf|x264] (sin --tuberia: la nativa y, si falla, las de ffmpeg si está) [--clave 4] [--codec-extra "-enforce_hrd 0"] [--monitor 1|virtual|virtual2|virtual3|virtual4] [--reconectar] [--sin-tapa] (sin --sin-tapa y con la casilla marcada en los ajustes, la tapa cerrada no suspende el equipo mientras transmite)
 ///     (solo con la nativa:) [--latido 30] [--sin-cursor]; --kbps es el tope y --clave, una clave de seguridad (0 = solo a pedido)
 /// PantallaTv.exe --monitores | --audio-info | --quitar-silencio | --restaurar-audio
 /// PantallaTv.exe --diagnostico   (informe para mandar si algo no funciona; queda en %LOCALAPPDATA%\PantallaTv\)
@@ -204,6 +204,11 @@ internal static class Cli
             Console.Error.WriteLine("Falta --ip <dirección de la TV>.");
             return 1;
         }
+
+        // Como la bandeja: la tapa cerrada no suspende el equipo mientras dura la transmisión (se devuelve al salir). Sin la vigilancia
+        // de la batería: esto es para probar, con --seg o Ctrl+C.
+        using var tapa = EnergiaTapa.Crear();
+        if (!args.Contains("--sin-tapa") && Ajustes.Cargar().SeguirConTapaCerrada) tapa.Empezar();
 
         var eleccion = Texto(args, "--monitor");
         Monitores.Preparado preparado;

@@ -14,6 +14,9 @@ versión y su release.
 - `emisor-windows/` — el programa del PC (**.NET 10**, `PantallaTv.exe`): ventana principal e ícono junto al reloj,
   con instalador. Captura la pantalla y el sonido, los comprime (H.264) y los manda a la tele. Puede transmitir un
   **monitor virtual** (un segundo monitor que solo existe mientras se transmite; ver `docs/monitor-virtual.md`).
+  En un notebook, mientras transmite **la tapa cerrada no suspende el equipo** (casilla «Seguir transmitiendo con la tapa
+  cerrada», marcada por defecto; al terminar todo vuelve a como estaba; con batería bajo el 15 % se detiene): ver
+  `docs/tapa-cerrada.md`.
 - `emisor-android/` — la app **«Enviar a Pantalla»** del teléfono (Android 10+).
 - `herramientas/` — scripts de empaquetado y de medición. `docs/` — protocolo y guías.
 

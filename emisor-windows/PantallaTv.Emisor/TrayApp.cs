@@ -156,6 +156,7 @@ internal sealed class TrayApp : ApplicationContext
 
         Alternable("Enviar también el sonido", m.Ajustes.ConAudio, v => m.Cambiar(a => a.ConAudio = v), editable);
         Alternable("Silenciar el PC mientras transmite", m.Ajustes.SilenciarPc, v => m.Cambiar(a => a.SilenciarPc = v), m.PuedeSilenciar);
+        Alternable("Seguir transmitiendo con la tapa cerrada", m.Ajustes.SeguirConTapaCerrada, v => m.Cambiar(a => a.SeguirConTapaCerrada = v), editable);
         Alternable("Reconectar solo si se corta", m.Ajustes.Reconectar, v => m.Cambiar(a => a.Reconectar = v), editable);
 
         _menu.Items.Add(new ToolStripSeparator());

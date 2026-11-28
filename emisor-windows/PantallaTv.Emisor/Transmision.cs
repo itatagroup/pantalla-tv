@@ -37,6 +37,9 @@ internal sealed class Transmision
     /// <summary>El último aviso del sonido y cuándo salió (<see cref="Mando.Reloj"/>), para sumarle el que llegue enseguida.</summary>
     internal (string Texto, long Ms)? UltimoAvisoAudio { get; set; }
 
+    /// <summary>Esta transmisión sumó a <see cref="EnergiaTapa"/> (la casilla estaba marcada al empezar): al terminar debe restar.</summary>
+    internal bool UsaTapa { get; set; }
+
     internal CancellationTokenSource? Cancelar { get; set; }
     internal Task? Tarea { get; set; }
 

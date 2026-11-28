@@ -68,6 +68,7 @@ internal sealed class VentanaPrincipal : Form
     private readonly Casilla _sonido = new() { Text = "Enviar también el &sonido" };
     private readonly Casilla _silenciar = new() { Text = "Si&lenciar el PC mientras transmite" };
     private readonly Label _notaSilenciar = new() { Text = "Solo si se envía el sonido.", UseMnemonic = false };
+    private readonly Casilla _tapa = new() { Text = "Seguir transmitiendo con la ta&pa cerrada" };
     private readonly Casilla _inicio = new() { Text = "Abrir al iniciar &Windows" };
     private readonly Label _notaInicio = new() { Text = "Solo en el programa instalado (no en una copia suelta).", UseMnemonic = false };
 
@@ -142,7 +143,7 @@ internal sealed class VentanaPrincipal : Form
             var fila = f;
             fila.Detener.Click += (_, _) => { if (fila.T is { } t) _mando.Detener(t); };
         }
-        _ajustes.Controls.AddRange([_notaBloqueo, _sonido, _silenciar, _notaSilenciar, _inicio, _notaInicio]);
+        _ajustes.Controls.AddRange([_notaBloqueo, _sonido, _silenciar, _notaSilenciar, _tapa, _inicio, _notaInicio]);
         _avanzado.Controls.AddRange([_notaBloqueoAvanzado, _etiquetaForma, _forma, _etiquetaModoVirtual, _modoVirtual, _notaModoVirtual,
             _reinstalarVirtual, _quitarVirtual, _reubicarVirtual, _reconectar, _telemetria, _abrirTelemetria, _diagnostico, _notaDiagnostico,
             _ffmpeg, _notaFfmpeg, _vbCable, _donarVbCable, _notaVbCable, _buscarAhora, _notaActualizaciones]);
@@ -152,7 +153,7 @@ internal sealed class VentanaPrincipal : Form
         OrdenTab(_actualizar, _despues);
         OrdenTab(_vivo, _etiquetaTv, _tvs, _escribirIp, _abrirRed, _etiquetaPantalla, _pantallas, _instalarVirtual, _boton);
         OrdenTab(_filas.Select(f => f.Detener).ToArray());
-        OrdenTab(_sonido, _silenciar, _inicio);
+        OrdenTab(_sonido, _silenciar, _tapa, _inicio);
         OrdenTab(_etiquetaForma, _forma, _etiquetaModoVirtual, _modoVirtual, _reinstalarVirtual, _quitarVirtual, _reubicarVirtual, _reconectar, _telemetria, _abrirTelemetria, _diagnostico, _ffmpeg, _vbCable, _donarVbCable, _buscarAhora);
         foreach (var l in Notas().Append(_version).Append(_estado).Append(_textoBanda)) l.TabStop = false;
         foreach (var l in new[] { _etiquetaTv, _etiquetaPantalla, _etiquetaForma, _etiquetaModoVirtual, _version }) l.TextAlign = ContentAlignment.MiddleLeft;
@@ -172,6 +173,7 @@ internal sealed class VentanaPrincipal : Form
         _reubicarVirtual.Click += (_, _) => _mando.ReubicarMonitorVirtual();
         Alternar(_sonido, (a, v) => a.ConAudio = v);
         Alternar(_silenciar, (a, v) => a.SilenciarPc = v);
+        Alternar(_tapa, (a, v) => a.SeguirConTapaCerrada = v);
         Alternar(_reconectar, (a, v) => a.Reconectar = v);
         Alternar(_telemetria, (a, v) => a.GuardarTelemetria = v);
         _inicio.CheckedChanged += (_, _) => { if (!_refrescando) _mando.CambiarInicioConWindows(_inicio.Checked); };
@@ -370,9 +372,10 @@ internal sealed class VentanaPrincipal : Form
             if (_abierto) RefrescarMonitorVirtual(m, editable);
             _sonido.Checked = m.Ajustes.ConAudio;
             _silenciar.Checked = m.Ajustes.SilenciarPc;
+            _tapa.Checked = m.Ajustes.SeguirConTapaCerrada;
             _reconectar.Checked = m.Ajustes.Reconectar;
             _telemetria.Checked = m.Ajustes.GuardarTelemetria;
-            foreach (var c in new Control[] { _sonido, _reconectar, _telemetria, _forma }) c.Enabled = editable;
+            foreach (var c in new Control[] { _sonido, _tapa, _reconectar, _telemetria, _forma }) c.Enabled = editable;
             _silenciar.Enabled = m.PuedeSilenciar;
             // «Solo si se envía el sonido» o, si haría falta, el aviso de que falta VB-CABLE.
             var faltaCable = m.AvisoFaltaVbCable();
@@ -617,6 +620,7 @@ internal sealed class VentanaPrincipal : Form
         cy = Casilla(_sonido, relleno, cy, interior);
         cy = Casilla(_silenciar, relleno, cy, interior);
         if (_notaSilenciar.Visible) cy = Nota(_notaSilenciar, relleno + S(31), cy - S(4), interior - S(31)) + S(4);
+        cy = Casilla(_tapa, relleno, cy, interior);
         cy = Casilla(_inicio, relleno, cy, interior);
         if (_notaInicio.Visible) cy = Nota(_notaInicio, relleno + S(31), cy - S(4), interior - S(31)) + S(4);
         cy += relleno - S(4);
